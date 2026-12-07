@@ -1,0 +1,59 @@
+<script>
+/* ===== AXIS — Raio-X da empresa (aba Decidir do Radar) =====
+   Cole este bloco no index.html do sistema, logo antes do </body> (depois do script do menu em módulos). */
+(function(){
+  var EX={cnpj:'',data:null,load:false,err:''};
+  var dg=function(s){return String(s==null?'':s).replace(/\D/g,'')};
+  var fmtC=function(c){c=dg(c);return c.length==14?c.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/,'$1.$2.$3/$4-$5'):c};
+  function base(){try{return new URL((CF.nf||{}).url).origin}catch(e){return''}}
+  async function post(path,body){var ss=await axisSb.auth.getSession(),r=await fetch(base()+path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+ss.data.session.access_token},body:JSON.stringify(body)});return r.json()}
+
+  function panel(){
+    var h='<div class="filt"><div><label for="rx_cnpj">CNPJ da empresa (concorrente ou fornecedor)</label><input id="rx_cnpj" type="text" value="'+E(EX.cnpj)+'" placeholder="00.000.000/0000-00" style="width:220px"></div><button class="b" data-a="rxemp">Fazer o Raio-X</button></div>';
+    if(EX.load)return h+'<p class="sub">Consultando cadastro, sanções e contratos… pode levar alguns segundos.</p>';
+    if(EX.err)return h+'<div class="alerts"><div class="al bad">'+E(EX.err)+'</div></div>';
+    if(!EX.data)return h+'<p class="hint">Mostra o cadastro na Receita, sanções (CEIS e CNEP) e os contratos federais da empresa. Use para conhecer um concorrente ou checar um fornecedor.</p>';
+    var d=EX.data,c=d.cadastro,hj=new Date().toISOString().slice(0,10);
+    h+='<h3>'+E(c?(c.fantasia||c.razao):'CNPJ '+fmtC(d.cnpj))+' <small class="sub">'+fmtC(d.cnpj)+'</small></h3>';
+    if(d.falhas&&d.falhas.length)h+='<div class="alerts"><div class="al warn">Algumas consultas falharam, então o resultado pode estar incompleto: '+E(d.falhas.join('; '))+'.</div></div>';
+    if(c){
+      h+='<div class="grid">'+K('Situação cadastral',E(c.situacao||'—'),'',/ativa/i.test(c.situacao)?'ok':'bad')+K('Abertura',c.abertura?DT(c.abertura):'—')+K('Porte',E(c.porte||'—'))+K('Capital social',R(c.capital))+K('Cidade',E((c.cidade||'—')+(c.uf?'/'+c.uf:'')))+'</div>';
+      h+='<p class="sub" style="margin-top:10px">'+(c.razao?'<b>Razão social:</b> '+E(c.razao)+'. ':'')+(c.cnae?'<b>Atividade principal:</b> '+E(c.cnae)+'.':'')+'</p>';
+      if(c.socios&&c.socios.length)h+='<p class="sub"><b>Quadro societário:</b> '+c.socios.map(function(s){return E(s.nome)+(s.qual?' ('+E(s.qual)+')':'')}).join('; ')+'.</p>';
+    }
+    h+='<h3>Sanções</h3>';
+    if(d.sancoes.length){
+      var vig=d.sancoes.filter(function(s){return !s.fim||s.fim>=hj}).length;
+      h+='<div class="alerts"><div class="al '+(vig?'bad':'warn')+'">'+(vig?vig+' sanção(ões) vigente(s): a empresa pode estar impedida de contratar com o poder público.':'Há sanções antigas, nenhuma vigente.')+'</div></div>'+
+        TB(['Cadastro','Tipo','Início','Fim','Órgão sancionador'],d.sancoes.map(function(s){return'<tr><td>'+E(s.cadastro)+'</td><td>'+E(s.tipo||'—')+'</td><td>'+(s.inicio?DT(s.inicio):'—')+'</td><td>'+(s.fim?DT(s.fim):'sem data final')+'</td><td>'+E(s.orgao||'—')+'</td></tr>'}));
+    }else if(d.sancoesOk)h+='<div class="alerts"><div class="al ok">Nenhuma sanção encontrada nos cadastros CEIS e CNEP.</div></div>';
+    else h+='<p class="sub">Não foi possível consultar as sanções agora.</p>';
+    h+='<h3>Contratos federais</h3>';
+    if(!d.contratosOk)h+='<p class="sub">Não foi possível consultar os contratos federais agora.</p>';
+    else if(!d.contratosTotal)h+='<p class="sub">Nenhum contrato federal encontrado para este CNPJ.</p>';
+    else{
+      h+='<div class="grid">'+K('Contratos federais',d.contratosTotal+(d.parcial?'+':''),d.parcial?'primeiros resultados':'')+K('Valor somado',R(d.valorTotal))+K('Vigentes',d.vigentes)+'</div>';
+      if(d.orgaos.length){var mx=Math.max.apply(null,d.orgaos.map(function(o){return o.valor}).concat(1));h+='<h3>Quem mais contrata</h3><div class="bars">'+d.orgaos.map(function(o){return NB(E(o.nome.slice(0,40)),o.valor/mx*100,R(o.valor))}).join('')+'</div>'}
+      h+='<h3>Contratos mais recentes</h3>'+TB(['Órgão','Objeto','Valor','Início','Fim'],d.contratos.map(function(x){return'<tr><td>'+E(x.orgao||'—')+'</td><td>'+E(x.objeto||'—')+'</td><td>'+(x.valor?R(x.valor):'—')+'</td><td>'+(x.inicio?DT(x.inicio):'—')+'</td><td>'+(x.fim?DT(x.fim):'—')+'</td></tr>'}));
+    }
+    return h+'<p class="note">Fontes: Receita Federal (via BrasilAPI) e Portal da Transparência do Governo Federal. Os contratos são só os federais; contratos de estados e municípios não aparecem aqui.</p>'}
+
+  async function consultar(cnpj){
+    EX.cnpj=cnpj||EX.cnpj;
+    if(dg(EX.cnpj).length!=14)return CC.toast('Digite um CNPJ com 14 dígitos.','danger');
+    if(!base())return CC.toast('Informe o endereço do servidor em Configurações (é o mesmo servidor das notas fiscais).','danger');
+    EX.load=true;EX.err='';EX.data=null;draw();
+    try{var j=await post('/licitacoes/empresa',{cnpj:dg(EX.cnpj)});if(j&&j.ok)EX.data=j;else EX.err=(j&&j.erro)||'Não foi possível consultar agora.'}
+    catch(e){console.error(e);EX.err='Falha ao falar com o servidor. Confira o endereço e se ele está no ar.'}
+    EX.load=false;draw();
+    var p=document.getElementById('rx_cnpj');if(p)p.scrollIntoView({behavior:'smooth',block:'center'})}
+
+  var _r=V.radar;
+  V.radar=function(){var h=_r();return h.indexOf('Raio-X do comprador')>=0?h+PN('Raio-X da empresa',panel()):h};
+
+  document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-a="rxemp"]');if(!b)return;
+    var i=document.getElementById('rx_cnpj');consultar(b.dataset.p||(i?i.value:''))});
+  document.addEventListener('change',function(e){if(e.target.id=='rx_cnpj')EX.cnpj=e.target.value});
+  document.addEventListener('keydown',function(e){if(e.key=='Enter'&&e.target.id=='rx_cnpj'){EX.cnpj=e.target.value;consultar()}});
+})();
+</script>

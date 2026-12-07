@@ -194,7 +194,10 @@ module.exports = function (o) {
     const nomes = await subirCapturas(caps, 'descoberta');
     fs.writeFileSync(path.join(dir, 'mapa.json'), JSON.stringify(mapa, null, 1));
     await subir(Buffer.from(JSON.stringify(mapa, null, 1)), 'robo/descoberta/mapa.json', 'application/json').catch(() => {});
-    const cf = await um('bencfg', 'cfg'); if (cf) await patch('bencfg', 'cfg', { roboCapturas: nomes.concat(['robo/descoberta/mapa.json']), roboCapturasEm: new Date().toISOString() });
+    const extra = { roboCapturas: nomes.concat(['robo/descoberta/mapa.json']), roboCapturasEm: new Date().toISOString(), roboErro: '' };
+    const cf = await um('bencfg', 'cfg');
+    if (cf) await patch('bencfg', 'cfg', extra);
+    else await rest('/rest/v1/registros', { method: 'POST', body: JSON.stringify({ colecao: 'bencfg', id: 'cfg', dados: extra }) });
     return { capturas: nomes.length, paginas: mapa.length };
   }
 
@@ -219,7 +222,15 @@ module.exports = function (o) {
     if (d.acao === 'status') return { ok: true, robo: config() };
     const c = config(); if (!c.servicoSupabase) throw { status: 500, erro: 'SUPABASE_URL e SUPABASE_SERVICE_KEY precisam estar configurados no servidor.' };
     if (!c.credenciais) throw { status: 500, erro: 'VR_PORTAL_URL, VR_USUARIO e VR_SENHA precisam estar configurados no servidor.' };
-    if (d.acao === 'descobrir') { enfileirar('descobrir', () => descobrir()); return { ok: true, mensagem: 'Descoberta iniciada. As capturas aparecem em instantes na aba Empresa e layout.' }; }
+    if (d.acao === 'descobrir') {
+      enfileirar('descobrir', () => descobrir().catch(async e => {
+        console.error('descobrir:', e.message);
+        const x = await um('bencfg', 'cfg').catch(() => null);
+        if (x) await patch('bencfg', 'cfg', { roboErro: e.message }).catch(() => {});
+        else await rest('/rest/v1/registros', { method: 'POST', body: JSON.stringify({ colecao: 'bencfg', id: 'cfg', dados: { roboErro: e.message } }) }).catch(() => {});
+      }));
+      return { ok: true, mensagem: 'Descoberta iniciada. Leva cerca de 1 minuto; as capturas aparecem na aba Empresa e layout.' };
+    }
     if (!d.pedidoId) throw { status: 400, erro: 'Informe o pedido.' };
     if (d.acao === 'enviar') { const ok = enfileirar('envio:' + d.pedidoId, () => enviar(d.pedidoId)); return { ok: ok, mensagem: ok ? 'Pedido na fila do robô.' : 'Este pedido já está em execução.' }; }
     if (d.acao === 'boleto') { const ok = enfileirar('boleto:' + d.pedidoId, () => boleto(d.pedidoId)); return { ok: ok, mensagem: ok ? 'Busca do boleto na fila.' : 'Já está em execução.' }; }

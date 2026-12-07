@@ -177,6 +177,72 @@ async function orgao(q) {
   return r;
 }
 
+
+/* Raio-X da empresa: cadastro na Receita (BrasilAPI), sanções (CEIS e CNEP) e contratos federais (Portal da Transparência).
+   As sanções e os contratos precisam da chave gratuita TRANSPARENCIA_API_KEY (portaldatransparencia.gov.br/api-de-dados). */
+const dmy = s => { s = String(s || ''); const m = /^(\d{2})\/(\d{2})\/(\d{4})/.exec(s); return m ? m[3] + '-' + m[2] + '-' + m[1] : (/^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : ''); };
+async function jget(url, headers) {
+  const r = await fetch(url, { headers: Object.assign({ accept: 'application/json' }, headers), signal: AbortSignal.timeout(20000) });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+async function empresa(q) {
+  const cnpj = dig(q && q.cnpj);
+  if (cnpj.length !== 14) throw { status: 400, erro: 'Informe o CNPJ da empresa (14 dígitos).' };
+  const chave = 'e' + cnpj, c = cache.get(chave); if (c && Date.now() - c.t < 30 * 60e3) return Object.assign({ cache: true }, c.r);
+  const falhas = [], key = process.env.TRANSPARENCIA_API_KEY, H = { 'chave-api-dados': key || '' };
+  const r = { ok: true, cnpj: cnpj, cadastro: null, sancoes: [], sancoesOk: false, contratos: [], contratosOk: false, contratosTotal: 0, valorTotal: 0, vigentes: 0, orgaos: [], parcial: false, falhas: falhas };
+
+  try {
+    const j = await jget('https://brasilapi.com.br/api/cnpj/v1/' + cnpj);
+    if (!j) falhas.push('CNPJ não encontrado na Receita'); else r.cadastro = {
+      razao: j.razao_social || '', fantasia: j.nome_fantasia || '', situacao: j.descricao_situacao_cadastral || '', abertura: iso(j.data_inicio_atividade),
+      porte: j.porte || j.descricao_porte || '', capital: Number(j.capital_social) || 0, cidade: j.municipio || '', uf: j.uf || '', cnae: j.cnae_fiscal_descricao || '',
+      socios: (j.qsa || []).slice(0, 10).map(s => ({ nome: s.nome_socio || '', qual: s.qualificacao_socio || '' }))
+    };
+  } catch (e) { falhas.push('cadastro na Receita (' + e.message + ')'); }
+
+  if (!key) {
+    falhas.push('TRANSPARENCIA_API_KEY não configurada no servidor: sem ela não dá para consultar sanções e contratos federais');
+  } else {
+    let okS = 0;
+    for (const cad of ['ceis', 'cnep']) {
+      try {
+        for (let pg = 1; pg <= 2; pg++) {
+          const j = await jget('https://api.portaldatransparencia.gov.br/api-de-dados/' + cad + '?codigoSancionado=' + cnpj + '&pagina=' + pg, H);
+          const l = Array.isArray(j) ? j : [];
+          l.forEach(x => r.sancoes.push({ cadastro: cad.toUpperCase(), tipo: (x.tipoSancao && (x.tipoSancao.descricaoResumida || x.tipoSancao.descricaoPortal)) || '', inicio: dmy(x.dataInicioSancao), fim: dmy(x.dataFimSancao), orgao: (x.orgaoSancionador && x.orgaoSancionador.nome) || '' }));
+          if (l.length < 15) break;
+        }
+        okS++;
+      } catch (e) { falhas.push(cad.toUpperCase() + ' (' + e.message + ')'); }
+    }
+    r.sancoesOk = okS === 2;
+
+    try {
+      const todos = []; let cheia = false;
+      for (let pg = 1; pg <= 3; pg++) {
+        const j = await jget('https://api.portaldatransparencia.gov.br/api-de-dados/contratos/cpf-cnpj?cpfCnpj=' + cnpj + '&pagina=' + pg, H), l = Array.isArray(j) ? j : [];
+        l.forEach(x => todos.push(x)); cheia = l.length >= 15;
+        if (!cheia) break;
+      }
+      r.parcial = cheia;
+      const hj = new Date().toISOString().slice(0, 10), porOrgao = {};
+      const lista = todos.map(x => {
+        const og = (x.unidadeGestora && ((x.unidadeGestora.orgaoVinculado && x.unidadeGestora.orgaoVinculado.nome) || x.unidadeGestora.nome)) || (x.orgaoVinculado && x.orgaoVinculado.nome) || '';
+        return { orgao: og, objeto: String(x.objeto || '').replace(/\s+/g, ' ').trim().slice(0, 200), valor: Number(x.valorFinalCompra || x.valorInicialCompra) || 0, inicio: dmy(x.dataInicioVigencia), fim: dmy(x.dataFimVigencia) };
+      });
+      lista.forEach(x => { r.valorTotal += x.valor; if (!x.fim || x.fim >= hj) r.vigentes++; if (x.orgao) porOrgao[x.orgao] = (porOrgao[x.orgao] || 0) + x.valor; });
+      r.contratosTotal = lista.length; r.contratosOk = true;
+      r.orgaos = Object.keys(porOrgao).map(k => ({ nome: k, valor: porOrgao[k] })).sort((a, b) => b.valor - a.valor).slice(0, 6);
+      r.contratos = lista.sort((a, b) => (a.inicio || '') < (b.inicio || '') ? 1 : -1).slice(0, 15);
+    } catch (e) { falhas.push('contratos federais (' + e.message + ')'); }
+  }
+  if (r.cadastro && (r.sancoesOk || !key) && !falhas.length) cache.set(chave, { t: Date.now(), r: r });
+  return r;
+}
+
 /* IA nativa: gera minutas (impugnação, recurso, contrarrazões) pela API da Anthropic. A chave fica só no servidor. */
 const SISTEMA = 'Você é advogado especialista em licitações e contratos administrativos (Lei 14.133/2021, LC 123/2006). Redige peças formais, objetivas e bem fundamentadas, em português do Brasil. Nunca invente acórdãos, súmulas, artigos ou números de processo: se não tiver certeza de uma citação, escreva "[conferir citação]". Use só os fatos informados; o que faltar, deixe entre colchetes.';
 async function ia(d) {
@@ -198,4 +264,4 @@ async function ia(d) {
 /* uma consulta por vez, para não estourar o limite do PNCP */
 const serial = fn => { const p = fila.then(fn, fn); fila = p.catch(() => {}); return p; };
 
-module.exports = { pesquisar: q => serial(() => pesquisar(q)), orgao: q => serial(() => orgao(q)), ia, tipoObjeto, normalizar, norm, MODALIDADES };
+module.exports = { pesquisar: q => serial(() => pesquisar(q)), orgao: q => serial(() => orgao(q)), empresa, ia, tipoObjeto, normalizar, norm, MODALIDADES };

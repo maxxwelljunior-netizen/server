@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AXIS · Registro de ponto</title>
+<style>
+:root{--ouro:#c9a24a;--gr:#2b2f36;--bg:#f5f4f1;--bd:#d9d6cf;--bad:#b3382c;--ok:#2e7d5b;--warn:#b57a06}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--gr);font:16px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
+header{background:var(--gr);color:#fff;padding:14px 18px;display:flex;gap:10px;align-items:center}
+header i{background:var(--ouro);color:var(--gr);font:700 20px/1 Georgia,serif;width:34px;height:34px;display:grid;place-items:center;border-radius:6px;font-style:normal}
+main{max-width:480px;margin:0 auto;padding:16px}h1{font-size:20px;margin:6px 0 2px}p.s{color:#6b7683;margin:2px 0 12px;font-size:14px}
+.cam{position:relative;background:#111;border-radius:12px;overflow:hidden;aspect-ratio:1/1}
+.cam video{width:100%;height:100%;object-fit:cover;transform:scaleX(-1);display:block}
+.cam .msg{position:absolute;inset:0;display:grid;place-items:center;color:#fff;text-align:center;padding:20px;font-size:14px}
+.tipos{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:14px 0}
+.tipos button{background:#fff;border:2px solid var(--bd);border-radius:10px;padding:12px 8px;font:600 14px system-ui,sans-serif;color:var(--gr);cursor:pointer}
+.tipos button.on{border-color:var(--ouro);background:#fbf4e2}
+label{display:block;font-size:13px;font-weight:600;margin:12px 0 4px}
+input[type=password]{width:100%;padding:14px;border:1px solid var(--bd);border-radius:8px;font:24px system-ui;letter-spacing:8px;text-align:center;background:#fff}
+input:focus{outline:2px solid var(--ouro)}
+.gps{font-size:13px;margin:10px 0;color:#6b7683}.gps.ok{color:var(--ok)}.gps.bad{color:var(--bad)}
+.ck{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;font-weight:400;margin-top:12px}.ck input{margin-top:3px}
+.go{width:100%;margin-top:14px;background:var(--ouro);color:var(--gr);border:0;border-radius:10px;padding:16px;font:700 17px system-ui,sans-serif;cursor:pointer}.go:disabled{opacity:.5}
+.err{color:var(--bad);font-weight:600;margin:10px 0;min-height:20px}
+.fim{text-align:center;padding:24px 8px}.fim h2{color:var(--ok);margin:8px 0}.fim .hora{font:700 28px system-ui;margin:6px 0}
+.fim .av{background:#fff6e0;border:1px solid var(--warn);color:var(--warn);border-radius:8px;padding:10px;margin:12px 0;font-size:14px}
+.fim small{color:#6b7683;display:block;margin-top:10px}
+</style></head><body>
+<header><i>A</i><div><b>AXIS</b><br><small>Registro de ponto</small></div></header>
+<main id="m"><p class="s">Carregando…</p></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+var URL_SB='https://hedbzwqacopbjijuymzs.supabase.co',KEY_SB='sb_publishable_FLSlRu1aJzD44TFZOetk3Q_oChFBsaS';
+var sb=window.supabase.createClient(URL_SB,KEY_SB),TK=new URLSearchParams(location.search).get('t')||'',$=function(i){return document.getElementById(i)};
+var TIPOS={entrada:'Entrada',saida_intervalo:'Saída para intervalo',volta_intervalo:'Volta do intervalo',saida:'Saída'};
+var info=null,tipo=null,stream=null,pos=null,watchId=null,camOk=false;
+function esc(s){return String(s||'').replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+
+function tela(){
+ tipo=info.proximo;
+ var h='<h1>Olá, '+esc(String(info.nome||'').split(' ')[0])+'!</h1><p class="s">'+(info.ultimo_em?'Último registro: '+esc(TIPOS[info.ultimo_tipo]||'')+' às '+new Date(info.ultimo_em).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})+'.':'Escolha o registro e tire a foto.')+'</p>';
+ h+='<div class="cam"><video id="v" autoplay playsinline muted></video><div class="msg" id="cm">Abrindo a câmera…</div></div>';
+ h+='<div class="tipos" id="tp">'+Object.keys(TIPOS).map(function(k){return'<button type="button" data-t="'+k+'" class="'+(k==tipo?'on':'')+'">'+TIPOS[k]+'</button>'}).join('')+'</div>';
+ h+='<label for="pin">Seu PIN</label><input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8">';
+ h+='<div class="gps" id="gps">Obtendo localização…</div>';
+ if(!info.consentiu)h+='<label class="ck"><input type="checkbox" id="lgpd"> Autorizo o uso da minha foto e da minha localização para registrar a presença no trabalho, conforme a LGPD.</label>';
+ h+='<div class="err" id="er"></div><button class="go" id="go">Registrar ponto</button>';
+ $('m').innerHTML=h;
+ $('tp').onclick=function(e){var b=e.target.closest('button');if(!b)return;tipo=b.dataset.t;[].forEach.call($('tp').children,function(x){x.classList.toggle('on',x===b)})};
+ $('go').onclick=registrar;
+ iniciarCamera();iniciarGps();
+}
+function iniciarCamera(){
+ if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){$('cm').textContent='Este navegador não permite usar a câmera. Abra o link pelo Chrome ou Safari, em endereço https.';return}
+ navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:720},height:{ideal:720}},audio:false}).then(function(s){
+  stream=s;$('v').srcObject=s;$('v').onloadedmetadata=function(){camOk=true;$('cm').style.display='none'}
+ }).catch(function(){$('cm').textContent='Permita o uso da câmera no navegador e recarregue a página.'});
+}
+function iniciarGps(){
+ var g=$('gps');
+ if(!navigator.geolocation){g.textContent='Este aparelho não informa localização.';g.className='gps bad';return}
+ watchId=navigator.geolocation.watchPosition(function(p){
+  pos={lat:p.coords.latitude,lng:p.coords.longitude,prec:p.coords.accuracy};
+  g.textContent='Localização obtida (precisão de '+Math.round(p.coords.accuracy)+' m).';g.className='gps ok';
+ },function(){g.textContent='Permita a localização para o registro ser aceito sem pendência.';g.className='gps bad'},{enableHighAccuracy:true,maximumAge:10000,timeout:20000});
+}
+function pararTudo(){if(stream)stream.getTracks().forEach(function(t){t.stop()});if(watchId!=null)navigator.geolocation.clearWatch(watchId)}
+function foto(){
+ return new Promise(function(ok,fail){
+  var v=$('v'),w=v.videoWidth,h=v.videoHeight;if(!w||!h)return fail(new Error('camera'));
+  var k=Math.min(1,640/Math.max(w,h)),c=document.createElement('canvas');c.width=Math.round(w*k);c.height=Math.round(h*k);
+  c.getContext('2d').drawImage(v,0,0,c.width,c.height);
+  c.toBlob(function(b){b?ok(b):fail(new Error('blob'))},'image/jpeg',.8);
+ });
+}
+async function registrar(){
+ var b=$('go'),er=$('er');er.textContent='';
+ var pin=$('pin').value.replace(/\D/g,'');
+ if(!camOk)return er.textContent='A câmera ainda não está pronta.';
+ if(pin.length<4)return er.textContent='Digite o seu PIN.';
+ var lg=$('lgpd');if(lg&&!lg.checked)return er.textContent='Marque a autorização para continuar.';
+ b.disabled=true;b.textContent='Registrando…';
+ try{
+  var blob=await foto(),path=TK+'/'+(crypto.randomUUID?crypto.randomUUID():Date.now())+'.jpg';
+  var u=await sb.storage.from('fotos-ponto').upload(path,blob,{contentType:'image/jpeg'});if(u.error)throw u.error;
+  var r=await sb.rpc('axis_ponto_registrar',{p_token:TK,p_pin:pin,p_tipo:tipo,p_lat:pos?pos.lat:null,p_lng:pos?pos.lng:null,p_prec:pos?pos.prec:null,p_foto:path,p_disp:navigator.userAgent,p_consent:lg?lg.checked:true});
+  if(r.error)throw r.error;
+  var d=r.data;
+  if(!d||!d.ok){b.disabled=false;b.textContent='Registrar ponto';$('pin').value='';return er.textContent=(d&&d.erro)||'Não foi possível registrar.'}
+  pararTudo();
+  $('m').innerHTML='<div class="fim"><div style="font-size:48px">✅</div><h2>Ponto registrado</h2><div><b>'+esc(TIPOS[d.tipo])+'</b></div><div class="hora">'+esc(d.hora)+'</div><div>'+esc(d.nome)+'</div>'+
+   (d.aviso?'<div class="av">'+esc(d.aviso)+'</div>':'')+'<small>Comprovante: '+esc(d.codigo)+'<br>Horário oficial do servidor. Tire um print se quiser guardar.</small></div>';
+ }catch(x){console.error(x);b.disabled=false;b.textContent='Registrar ponto';er.textContent='Falha ao registrar. Confira a internet e tente de novo.'}
+}
+(async function(){
+ try{var r=await sb.rpc('axis_ponto_info',{p_token:TK});if(r.error||!r.data)throw 0;info=r.data;tela()}
+ catch(e){$('m').innerHTML='<div class="fim"><h2 style="color:var(--bad)">Link inválido ou desativado</h2><p>Peça um novo link ao RH.</p></div>'}
+})();
+</script></body></html>

@@ -5,7 +5,8 @@
   O ambiente padrão é PRODUÇÃO RESTRITA (teste, sem validade fiscal).
   Só emite de verdade se NFSE_AMBIENTE=producao E NFSE_CONFIRMO_PRODUCAO=SIM.
 
-  Também atende o Radar de licitações (rotas /licitacoes/pesquisa e /licitacoes/orgao — API pública do PNCP, sem chave; veja licitacoes.js)
+  Também atende o Google Agenda das audiências do Jurídico (rotas /agenda/sincronizar, /agenda/remover e /agenda/testar; veja agenda-google.js),
+  o Radar de licitações (rotas /licitacoes/pesquisa e /licitacoes/orgao — API pública do PNCP, sem chave; veja licitacoes.js)
   e o eSocial (admissão de funcionários — rotas /esocial/admissao e /esocial/consulta); veja esocial.js.
   O ambiente do eSocial é separado: ESOCIAL_AMBIENTE=producao + ESOCIAL_CONFIRMO_PRODUCAO=SIM para valer de verdade.
 
@@ -149,21 +150,46 @@ async function licitacoesRota(req, url, corpo) {
   if (url === '/licitacoes/pesquisa') return LIC.pesquisar(d);
   if (url === '/licitacoes/orgao') return LIC.orgao(d);
   if (url === '/licitacoes/ia') return LIC.ia(d);
+  if (url === '/licitacoes/empresa') return LIC.empresa(d);
   throw { status: 404, erro: 'Rota não encontrada.' };
 }
+
+/* Benefícios — robô do Super Portal VR (ver robo.js e vrlayout.js) */
+const VRL = require('./vrlayout');
+const ROBO = require('./robo')({ E: E, VRL: VRL });
+async function beneficiosRota(req, url, corpo) {
+  const d = JSON.parse(corpo || '{}');
+  await autorizar(req, (d.acao === 'enviar' || d.acao === 'descobrir') ? PERFIS : PERFIS_RH);   /* enviar o pedido e mexer no portal: só financeiro/diretoria */
+  if (url === '/beneficios/robo') return ROBO.rota(d);
+  throw { status: 404, erro: 'Rota não encontrada.' };
+}
+
+/* Jurídico → Google Agenda (audiências dos processos) — ver agenda-google.js */
+const AGENDA = require('./agenda-google');
+const AGENDA_ROTAS = ['sincronizar', 'remover', 'testar'];
+function agendaRota(req, res, rota, corpo, cors) {
+  Object.keys(cors).forEach(k => res.setHeader(k, cors[k]));
+  const nome = rota.slice('/agenda/'.length);
+  if (AGENDA_ROTAS.indexOf(nome) < 0) { res.writeHead(404, Object.assign({ 'Content-Type': 'application/json' }, cors)); return res.end(JSON.stringify({ ok: false, erro: 'Rota não encontrada.' })); }
+  try { req.body = JSON.parse(corpo || '{}'); }
+  catch (e) { res.writeHead(400, Object.assign({ 'Content-Type': 'application/json' }, cors)); return res.end(JSON.stringify({ ok: false, erro: 'Corpo da requisição inválido.' })); }
+  return AGENDA.handler(nome)(req, res);
+}
+const AGENDA_OK = () => !!((E.GOOGLE_SA_JSON || E.GOOGLE_SA_JSON_BASE64) && E.GOOGLE_CALENDAR_ID);
 
 function servidor() {
   return http.createServer((req, res) => {
     const cors = { 'Access-Control-Allow-Origin': E.ALLOWED_ORIGIN || '*', 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS' };
     const fim = (s, o) => { res.writeHead(s, Object.assign({ 'Content-Type': 'application/json' }, cors)); res.end(JSON.stringify(o)); };
     if (req.method === 'OPTIONS') return fim(204, {});
-    if (req.method === 'GET') return fim(200, { ok: true, ambiente: PRODUCAO ? 'produção' : 'teste', esocial: ES.ambiente() });
+    if (req.method === 'GET') return fim(200, { ok: true, ambiente: PRODUCAO ? 'produção' : 'teste', esocial: ES.ambiente(), robo: ROBO.config(), agenda: AGENDA_OK() });
     if (req.method !== 'POST') return fim(405, { ok: false, erro: 'Método não permitido.' });
     let t = ''; req.on('data', x => { t += x; if (t.length > 4e5) req.destroy(); });
     const rota = (req.url || '').split('?')[0];
-    req.on('end', () => (rota.indexOf('/esocial/') === 0 ? esocialRota(req, rota, t) : rota.indexOf('/licitacoes/') === 0 ? licitacoesRota(req, rota, t) : emitir(req, t)).then(o => fim(200, o)).catch(e => { console.error(e && e.erro || e); fim(e && e.status || 500, { ok: false, ambiente: PRODUCAO ? 'produção' : 'teste', erro: e && e.erro || 'Falha interna ao emitir a nota.' }); }));
+    if (rota.indexOf('/agenda/') === 0) { req.on('end', () => agendaRota(req, res, rota, t, cors)); return; }
+    req.on('end', () => (rota.indexOf('/esocial/') === 0 ? esocialRota(req, rota, t) : rota.indexOf('/licitacoes/') === 0 ? licitacoesRota(req, rota, t) : rota.indexOf('/beneficios/') === 0 ? beneficiosRota(req, rota, t) : emitir(req, t)).then(o => fim(200, o)).catch(e => { console.error(e && e.erro || e); fim(e && e.status || 500, { ok: false, ambiente: PRODUCAO ? 'produção' : 'teste', erro: e && e.erro || 'Falha interna ao emitir a nota.' }); }));
   });
 }
 
 module.exports = { montarDPS, assinar, interpretar, ES };
-if (require.main === module) servidor().listen(E.PORT || 3000, () => console.log('AXIS NFS-e: ambiente ' + (PRODUCAO ? 'PRODUÇÃO' : 'teste (produção restrita)')));
+if (require.main === module) servidor().listen(E.PORT || 3000, () => { console.log('AXIS NFS-e: ambiente ' + (PRODUCAO ? 'PRODUÇÃO' : 'teste (produção restrita)')); ROBO.iniciar(); });
