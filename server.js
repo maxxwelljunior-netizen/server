@@ -8,7 +8,8 @@
   Também atende o Google Agenda das audiências do Jurídico (rotas /agenda/sincronizar, /agenda/remover e /agenda/testar; veja agenda-google.js),
   o Radar de licitações (rotas /licitacoes/pesquisa e /licitacoes/orgao — API pública do PNCP, sem chave; veja licitacoes.js)
   e o eSocial (admissão de funcionários — rotas /esocial/admissao e /esocial/consulta); veja esocial.js.
-  E a Folha de pagamento (rotas /folha/ler e /folha/ia); veja folha.js. Precisa do pdftotext (pacote poppler-utils).
+  E a Folha de pagamento (rotas /folha/ler e /folha/ia); veja folha.js.
+  E o Prontuário do funcionário (rotas /prontuario/*: envio pelo celular e robô da rede); veja prontuario.js. Precisa de PRONT_AGENTE_TOKEN. Precisa do pdftotext (pacote poppler-utils).
   O ambiente do eSocial é separado: ESOCIAL_AMBIENTE=producao + ESOCIAL_CONFIRMO_PRODUCAO=SIM para valer de verdade.
 
   Variáveis de ambiente (nunca coloque isto no HTML):
@@ -152,6 +153,7 @@ async function licitacoesRota(req, url, corpo) {
   if (url === '/licitacoes/orgao') return LIC.orgao(d);
   if (url === '/licitacoes/ia') return LIC.ia(d);
   if (url === '/licitacoes/empresa') return LIC.empresa(d);
+  if (url === '/licitacoes/resumo') return RESUMO.resumo(d);
   throw { status: 404, erro: 'Rota não encontrada.' };
 }
 
@@ -180,6 +182,8 @@ const AGENDA_OK = () => !!((E.GOOGLE_SA_JSON || E.GOOGLE_SA_JSON_BASE64) && E.GO
 
 /* Folha de pagamento — leitura do PDF do Domínio/Datamace e análise da IA (ver folha.js) */
 const FOLHA = require('./folha');
+/* Resumo da licitação por IA (postos, homens, valor, prazos, como ganhar, dificuldades) — ver licitacoes-resumo.js. Usa o pdftotext da folha. */
+const RESUMO = require('./licitacoes-resumo')({ E: E, FOLHA: FOLHA });
 let DE_PARA = {};
 try { DE_PARA = require('./de-para-datamace.json').rubricas || {}; } catch (e) { console.warn('de-para-datamace.json não encontrado: a leitura do Datamace usará os códigos originais.'); }
 async function folhaRota(req, url, corpo) {
@@ -190,18 +194,34 @@ async function folhaRota(req, url, corpo) {
   throw { status: 404, erro: 'Rota não encontrada.' };
 }
 
+/* Usuários e permissões (criar login, perfil, permissões por módulo) — ver usuarios.js. Precisa de SUPABASE_SERVICE_KEY. */
+const USU = require('./usuarios')({ E: E });
+
+/* Roteirização do vale-transporte (Google Routes, transporte público) — ver rotas.js. Precisa de GOOGLE_MAPS_KEY. */
+const ROT = require('./rotas')({ E: E });
+async function rotasRota(req, url, corpo) {
+  await autorizar(req, 'qualquer');
+  return ROT.rota(url, corpo);
+}
+
+/* Divulgação de vagas: texto do status do WhatsApp por IA (rota /divulgacao/texto) — ver divulgacao.js. Usa ANTHROPIC_API_KEY. */
+const DIV = require('./divulgacao')({ E: E, autorizar: autorizar });
+
+/* Prontuário do funcionário: envio de documentos pelo celular e robô da rede (rotas /prontuario/*) — ver prontuario.js. Usa SUPABASE_SERVICE_KEY e PRONT_AGENTE_TOKEN. */
+const PRONT = require('./prontuario')({ E: E });
+
 function servidor() {
   return http.createServer((req, res) => {
     const cors = { 'Access-Control-Allow-Origin': E.ALLOWED_ORIGIN || '*', 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS' };
-    const fim = (s, o) => { res.writeHead(s, Object.assign({ 'Content-Type': 'application/json' }, cors)); res.end(JSON.stringify(o)); };
+    const fim = (s, o) => { res.writeHead(s, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors)); res.end(JSON.stringify(o)); };
     if (req.method === 'OPTIONS') return fim(204, {});
     if (req.method === 'GET') return fim(200, { ok: true, ambiente: PRODUCAO ? 'produção' : 'teste', esocial: ES.ambiente(), robo: ROBO.config(), agenda: AGENDA_OK() });
     if (req.method !== 'POST') return fim(405, { ok: false, erro: 'Método não permitido.' });
     const rota = (req.url || '').split('?')[0];
-    const limite = rota.indexOf('/folha/') === 0 ? 4e7 : 4e5;   /* a folha chega como PDF em base64 */
+    const limite = (rota.indexOf('/folha/') === 0 || rota === '/licitacoes/resumo') ? 4e7 : rota === '/prontuario/enviar' ? 1.5e7 : 4e5;   /* a folha chega como PDF em base64 */
     let t = ''; req.on('data', x => { t += x; if (t.length > limite) req.destroy(); });
     if (rota.indexOf('/agenda/') === 0) { req.on('end', () => agendaRota(req, res, rota, t, cors)); return; }
-    req.on('end', () => (rota.indexOf('/esocial/') === 0 ? esocialRota(req, rota, t) : rota.indexOf('/licitacoes/') === 0 ? licitacoesRota(req, rota, t) : rota.indexOf('/beneficios/') === 0 ? beneficiosRota(req, rota, t) : rota.indexOf('/folha/') === 0 ? folhaRota(req, rota, t) : emitir(req, t)).then(o => fim(200, o)).catch(e => { console.error(e && e.erro || e); fim(e && e.status || 500, { ok: false, ambiente: PRODUCAO ? 'produção' : 'teste', erro: e && e.erro || 'Falha interna ao emitir a nota.' }); }));
+    req.on('end', () => (rota.indexOf('/esocial/') === 0 ? esocialRota(req, rota, t) : rota.indexOf('/licitacoes/') === 0 ? licitacoesRota(req, rota, t) : rota.indexOf('/beneficios/') === 0 ? beneficiosRota(req, rota, t) : rota.indexOf('/folha/') === 0 ? folhaRota(req, rota, t) : rota.indexOf('/usuarios/') === 0 ? USU.rota(req, rota, t) : rota.indexOf('/rotas/') === 0 ? rotasRota(req, rota, t) : rota.indexOf('/divulgacao/') === 0 ? DIV.rota(req, rota, t) : rota.indexOf('/prontuario/') === 0 ? PRONT.rota(req, rota, t) : emitir(req, t)).then(o => fim(200, o)).catch(e => { console.error(e && e.erro || e); fim(e && e.status || 500, { ok: false, ambiente: PRODUCAO ? 'produção' : 'teste', erro: e && e.erro || 'Falha interna ao emitir a nota.' }); }));
   });
 }
 
